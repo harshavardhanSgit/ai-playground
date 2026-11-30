@@ -28,20 +28,23 @@ export class AiController {
 
     @Post('document')
     @UseInterceptors(FileInterceptor('file'))
-    async uploadDocument(@UploadedFile() file: Express.Multer.File) {
+    async uploadDocument(@UploadedFile() file: Express.Multer.File, @Body('question') question:string) {
         const parser = new PDFParse({
             data: file.buffer,
         });
 
         try {
             const result = await parser.getText();
+            console.log(result.text);
 
-            console.log('Extracted PDF text:', result.text);
+            const answer = await this.aiService.askDocument(
+                question,
+                result.text,
+            );
 
             return {
-                message: 'PDF text extracted successfully',
                 fileName: file.originalname,
-                extractedText: result.text,
+                ...answer,
             };
         } finally {
             await parser.destroy();
