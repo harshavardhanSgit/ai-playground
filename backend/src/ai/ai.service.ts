@@ -4,6 +4,7 @@ import type { Response } from 'express';
 import { ConfigService } from '@nestjs/config';
 import { GoogleGenAI, Type } from '@google/genai';
 import type { Content } from '@google/genai';
+import { DatabaseService } from 'src/database/database.service';
 
 // Tool 1: Calculate two numbers
 function calculate(a: number, b: number) {
@@ -23,7 +24,7 @@ function getUserDetails(userId: number) {
 export class AiService {
   private ai: GoogleGenAI;
 
-  constructor(private configService: ConfigService) {
+  constructor(private configService: ConfigService, private databaseService: DatabaseService) {
     this.ai = new GoogleGenAI({
       apiKey: this.configService.getOrThrow<string>('GEMINI_API_KEY'),
     });
@@ -233,5 +234,134 @@ export class AiService {
       answer: response.text,
     };
   }
+
+  private splitIntoChunks(
+    text: string,
+    chunkSize = 500,
+    overlap = 50,
+  ): string[] {
+    const words = text.split(/\s+/).filter(Boolean);
+
+    const chunks: string[] = [];
+    const step = chunkSize - overlap;
+
+    for (let start = 0; start < words.length; start += step) {
+      const chunk = words.slice(start, start + chunkSize).join(' ');
+
+      chunks.push(chunk);
+    }
+
+    return chunks;
+  }
+
+
+  private async generateEmbedding(text: string): Promise<number[]> {
+    const response = await this.ai.models.embedContent({
+      model: 'gemini-embedding-2',
+      contents: text,
+      config: {
+        outputDimensionality: 768,
+      },
+    });
+
+    const embedding = response.embeddings?.[0]?.values;
+
+    if (!embedding) {
+      throw new Error('Failed to generate embedding');
+    }
+
+    return embedding;
+  }
+
+  private async saveChunk(
+    content: string,
+    embedding: number[],
+  ) {
+    const vectorString = `[${embedding.join(',')}]`;
+
+    await this.databaseService.query(
+      `INSERT INTO document_chunks (content, embedding)
+     VALUES ($1, $2)`,
+      [content, vectorString],
+    );
+  }
+
+
+  async processDocument(text: string) {
+    const chunks = this.splitIntoChunks(text);
+
+    const results: {
+      content: string;
+      embedding: number[];
+    }[] = [];
+
+    for (const chunk of chunks) {
+      const embedding = await this.generateEmbedding(chunk);
+
+      await this.saveChunk(chunk, embedding);
+
+      results.push({
+        content: chunk,
+        embedding,
+      });
+    }
+
+    return {
+      totalChunks: results.length,
+      saved: true,
+    };
+  }
+
+  async searchSimilarChunks(question: string) {
+    const questionEmbedding = await this.generateEmbedding(question);
+
+    const vectorString = `[${questionEmbedding.join(',')}]`;
+
+    const result = await this.databaseService.query(
+      `SELECT
+       id,
+       content,
+       embedding <=> $1 AS distance
+     FROM document_chunks
+     ORDER BY distance
+     LIMIT 3`,
+      [vectorString],
+    );
+
+    return result.rows;
+  }
+
+  async askWithRAG(question: string) {
+    const chunks = await this.searchSimilarChunks(question);
+
+    const context = chunks
+      .map((chunk) => chunk.content)
+      .join('\n\n');
+
+    const prompt = `
+    Answer the user's question using only the context below.
+
+    Context:
+    ${context}
+
+    Question:
+    ${question}
+
+    If the answer is not available in the context,
+    say that the document does not contain the answer.
+  `;
+
+    const response = await this.ai.models.generateContent({
+      model: 'gemini-3.5-flash-lite',
+      contents: prompt,
+    });
+
+    return {
+      question,
+      answer: response.text,
+      retrievedChunks: chunks.length,
+    };
+  }
+
 
 }

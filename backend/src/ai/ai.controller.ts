@@ -28,7 +28,7 @@ export class AiController {
 
     @Post('document')
     @UseInterceptors(FileInterceptor('file'))
-    async uploadDocument(@UploadedFile() file: Express.Multer.File, @Body('question') question:string) {
+    async uploadDocument(@UploadedFile() file: Express.Multer.File) {
         const parser = new PDFParse({
             data: file.buffer,
         });
@@ -37,17 +37,28 @@ export class AiController {
             const result = await parser.getText();
             console.log(result.text);
 
-            const answer = await this.aiService.askDocument(
-                question,
+            const processedDocument = await this.aiService.processDocument(
                 result.text,
             );
 
             return {
                 fileName: file.originalname,
-                ...answer,
+                totalChunks: processedDocument.totalChunks,
+                message: 'Document processed successfully',
             };
+
         } finally {
             await parser.destroy();
         }
+    }
+
+    @Post('search')
+    searchSimilarChunks(@Body() body: { question: string }) {
+        return this.aiService.searchSimilarChunks(body.question);
+    }
+
+    @Post('ask')
+    askWithRAG(@Body() body: { question: string }) {
+        return this.aiService.askWithRAG(body.question);
     }
 }
