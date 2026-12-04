@@ -5,6 +5,7 @@ import { ConfigService } from '@nestjs/config';
 import { GoogleGenAI, Type } from '@google/genai';
 import type { Content } from '@google/genai';
 import { DatabaseService } from 'src/database/database.service';
+import { isValidToolName, tools } from './ai.tools';
 
 // Tool 1: Calculate two numbers
 function calculate(a: number, b: number) {
@@ -101,95 +102,40 @@ export class AiService {
       (part) => part.functionCall,
     )?.functionCall;
 
-    // 3. If Gemini did not request a tool, return its normal answer
-    if (!functionCall) {
-      const answer = response.text ?? '';
+    if (functionCall?.name && modelContent) {
+      const result = await this.executeTool(
+        functionCall.name,
+        functionCall.args,
+      );
 
-      const finalContent: Content =
-        modelContent ?? {
-          role: 'model',
-          parts: [{ text: answer }],
-        };
+      const functionResponse = {
+        name: functionCall.name,
+        response: result,
+      };
+
+      const finalResponse = await this.ai.models.generateContent({
+        model: 'gemini-3.5-flash-lite',
+        contents: [
+          ...contents,
+          modelContent,
+          {
+            role: 'user',
+            parts: [{ functionResponse }],
+          },
+        ],
+      });
 
       return {
         question: message,
-        answer,
-        history: [...contents, finalContent],
+        answer: finalResponse.text,
       };
     }
-
-    if (!modelContent) {
-      throw new Error('Gemini returned a tool call without model content');
-    }
-
-    console.log('Function name:', functionCall.name);
-    console.log('Function arguments:', functionCall.args);
-
-    // 4. Execute the requested tool in our NestJS backend
-    let functionResponse: {
-      name: string;
-      response: Record<string, unknown>;
-    };
-
-    const args = functionCall.args as Record<string, unknown>;
-
-    if (functionCall.name === 'calculate') {
-      const { a, b } = args as { a: number; b: number };
-
-      const result = calculate(a, b);
-
-      console.log('Calculation result:', result);
-
-      functionResponse = {
-        name: 'calculate',
-        response: { result },
-      };
-    } else if (functionCall.name === 'getUserDetails') {
-      const { userId } = args as { userId: number };
-
-      const result = getUserDetails(userId);
-
-      console.log('User details:', result);
-
-      functionResponse = {
-        name: 'getUserDetails',
-        response: result,
-      };
-    } else {
-      throw new Error(`Unknown function: ${functionCall.name}`);
-    }
-
-    console.log('Function response:', functionResponse);
-
-    // 5. Send the tool execution result back to Gemini
-    const finalContents: Content[] = [
-      ...contents,
-      modelContent,
-      {
-        role: 'user',
-        parts: [{ functionResponse }],
-      },
-    ];
-
-    const finalResponse = await this.ai.models.generateContent({
-      model: 'gemini-3.5-flash-lite',
-      contents: finalContents,
-    });
-
-    console.log('Final AI response:', finalResponse.text);
-
-    // 6. Return the final answer and updated conversation history
-    const finalModelContent: Content =
-      finalResponse.candidates?.[0]?.content ?? {
-        role: 'model',
-        parts: [{ text: finalResponse.text ?? '' }],
-      };
 
     return {
       question: message,
-      answer: finalResponse.text,
-      history: [...finalContents, finalModelContent],
+      answer: response.text,
     };
+
   }
 
   // Streaming
@@ -363,5 +309,29 @@ export class AiService {
     };
   }
 
+  private async executeTool(name: string, args: unknown) {
+    try {
+      if (!isValidToolName(name)) {
+        throw new Error(`Unknown tool: ${name}`);
+      }
+
+      const selectedTool = tools[name];
+
+      const result = await selectedTool(args);
+
+      return {
+        success: true,
+        result,
+      };
+
+    } catch (error) {
+      return {
+        success: false,
+        error: error instanceof Error
+          ? error.message
+          : 'Tool execution failed',
+      };
+    }
+  }
 
 }
