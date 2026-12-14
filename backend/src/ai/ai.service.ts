@@ -3,7 +3,7 @@ import { Injectable } from '@nestjs/common';
 import type { Response } from 'express';
 import { ConfigService } from '@nestjs/config';
 import { GoogleGenAI, Type } from '@google/genai';
-import type { Content } from '@google/genai';
+import type { Content, GenerateContentConfig } from '@google/genai';
 import { DatabaseService } from 'src/database/database.service';
 import { isValidToolName, tools } from './ai.tools';
 
@@ -41,11 +41,8 @@ export class AiService {
       },
     ];
 
-    const response = await this.ai.models.generateContent({
-      model: 'gemini-3.5-flash-lite',
-      contents,
-      config: {
-        systemInstruction: `
+    const config: GenerateContentConfig = {
+      systemInstruction: `
           You are a senior backend engineering mentor.
 
           Your responsibilities:
@@ -54,60 +51,75 @@ export class AiService {
           - Explain concepts in simple language.
           - Give practical TypeScript examples.
         `,
-        tools: [
-          {
-            functionDeclarations: [
-              {
-                name: 'calculate',
-                description: 'Multiply two numbers',
-                parameters: {
-                  type: Type.OBJECT,
-                  properties: {
-                    a: {
-                      type: Type.NUMBER,
-                      description: 'First number',
-                    },
-                    b: {
-                      type: Type.NUMBER,
-                      description: 'Second number',
-                    },
+      tools: [
+        {
+          functionDeclarations: [
+            {
+              name: 'calculate',
+              description: 'Multiply two numbers',
+              parameters: {
+                type: Type.OBJECT,
+                properties: {
+                  a: {
+                    type: Type.NUMBER,
+                    description: 'First number',
                   },
-                  required: ['a', 'b'],
-                },
-              },
-              {
-                name: 'getUserDetails',
-                description: 'Get user details using the user ID',
-                parameters: {
-                  type: Type.OBJECT,
-                  properties: {
-                    userId: {
-                      type: Type.NUMBER,
-                      description: 'The ID of the user',
-                    },
+                  b: {
+                    type: Type.NUMBER,
+                    description: 'Second number',
                   },
-                  required: ['userId'],
                 },
+                required: ['a', 'b'],
               },
-            ],
-          },
-        ],
-      },
-    });
+            },
+            {
+              name: 'getUserDetails',
+              description: 'Get user details using the user ID',
+              parameters: {
+                type: Type.OBJECT,
+                properties: {
+                  userId: {
+                    type: Type.NUMBER,
+                    description: 'The ID of the user',
+                  },
+                },
+                required: ['userId'],
+              },
+            },
+          ],
+        },
+      ],
+    };
+    const maxIterations = 5;
+    let iteration = 0;
 
-    // 2. Check whether Gemini requested a tool
-    const modelContent = response.candidates?.[0]?.content;
+    while (iteration < maxIterations) {
+      iteration++;
 
-    const functionCalls = modelContent?.parts
-      ?.filter((part) => part.functionCall)
-      .map((part) => part.functionCall) ?? [];
+      const response = await this.ai.models.generateContent({
+        model: 'gemini-3.5-flash-lite',
+        contents,
+        config,
+      });
 
-    if (functionCalls.length > 0 && modelContent) {
+      const modelContent = response.candidates?.[0]?.content;
+
+      const functionCalls = modelContent?.parts
+        ?.filter((part) => part.functionCall)
+        .map((part) => part.functionCall) ?? [];
+
+      if (functionCalls.length === 0 || !modelContent) {
+        return {
+          question: message,
+          answer: response.text,
+        };
+      }
 
       const functionResponses: {
         functionResponse: {
           name: string;
           response: Record<string, unknown>;
+          id?: string;
         };
       }[] = [];
 
@@ -122,31 +134,23 @@ export class AiService {
         functionResponses.push({
           functionResponse: {
             name: functionCall.name,
+            id: functionCall.id,
             response: result,
           },
         });
       }
 
-      const finalResponse = await this.ai.models.generateContent({
-        model: 'gemini-3.5-flash-lite',
-        contents: [
-          ...contents,
-          modelContent,
-          {
-            role: 'user',
-            parts: functionResponses,
-          },
-        ],
-      });
+      contents.push(modelContent);
 
-      return {
-        question: message,
-        answer: finalResponse.text,
-      };
+      contents.push({
+        role: 'user',
+        parts: functionResponses,
+      });
     }
+
     return {
       question: message,
-      answer: response.text,
+      answer: 'Maximum tool calling iterations reached.',
     };
 
   }
