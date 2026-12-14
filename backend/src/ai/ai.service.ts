@@ -72,6 +72,7 @@ export class AiService {
                 required: ['a', 'b'],
               },
             },
+
             {
               name: 'getUserDetails',
               description: 'Get user details using the user ID',
@@ -86,6 +87,22 @@ export class AiService {
                 required: ['userId'],
               },
             },
+
+            {
+              name: 'searchDocuments',
+              description: 'Search uploaded documents for relevant information to answer the user question',
+              parameters: {
+                type: Type.OBJECT,
+                properties: {
+                  question: {
+                    type: Type.STRING,
+                    description: 'The question to search for in uploaded documents',
+                  },
+                },
+                required: ['question'],
+              },
+            },
+
           ],
         },
       ],
