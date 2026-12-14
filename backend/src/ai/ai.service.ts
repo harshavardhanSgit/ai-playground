@@ -98,20 +98,34 @@ export class AiService {
     // 2. Check whether Gemini requested a tool
     const modelContent = response.candidates?.[0]?.content;
 
-    const functionCall = modelContent?.parts?.find(
-      (part) => part.functionCall,
-    )?.functionCall;
+    const functionCalls = modelContent?.parts
+      ?.filter((part) => part.functionCall)
+      .map((part) => part.functionCall) ?? [];
 
-    if (functionCall?.name && modelContent) {
-      const result = await this.executeTool(
-        functionCall.name,
-        functionCall.args,
-      );
+    if (functionCalls.length > 0 && modelContent) {
 
-      const functionResponse = {
-        name: functionCall.name,
-        response: result,
-      };
+      const functionResponses: {
+        functionResponse: {
+          name: string;
+          response: Record<string, unknown>;
+        };
+      }[] = [];
+
+      for (const functionCall of functionCalls) {
+        if (!functionCall?.name) continue;
+
+        const result = await this.executeTool(
+          functionCall.name,
+          functionCall.args,
+        );
+
+        functionResponses.push({
+          functionResponse: {
+            name: functionCall.name,
+            response: result,
+          },
+        });
+      }
 
       const finalResponse = await this.ai.models.generateContent({
         model: 'gemini-3.5-flash-lite',
@@ -120,7 +134,7 @@ export class AiService {
           modelContent,
           {
             role: 'user',
-            parts: [{ functionResponse }],
+            parts: functionResponses,
           },
         ],
       });
@@ -130,7 +144,6 @@ export class AiService {
         answer: finalResponse.text,
       };
     }
-
     return {
       question: message,
       answer: response.text,
